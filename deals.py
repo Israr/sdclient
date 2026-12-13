@@ -19,11 +19,13 @@ Usage:
 """
 
 import argparse
+import os
 import re
 import shutil
 import sys
 import textwrap
 from pathlib import Path
+from urllib.parse import quote
 
 import requests
 import yaml
@@ -204,25 +206,62 @@ def filter_by_keywords(deals, keywords):
     return [deal for deal in deals if is_match(deal)]
 
 
+def supports_terminal_hyperlinks():
+    """Check for known OSC 8 support on the terminal receiving stdout."""
+    term = os.environ.get("TERM", "")
+    if not sys.stdout.isatty() or term == "dumb":
+        return False
+
+    # Multiplexers can inherit variables from a terminal and still drop links.
+    if (
+        term.startswith(("screen", "tmux"))
+        or os.environ.get("TMUX")
+        or os.environ.get("ZELLIJ")
+    ):
+        return False
+
+    program = os.environ.get("TERM_PROGRAM", "")
+    if (
+        os.environ.get("WT_SESSION")
+        or program in {"ghostty", "WezTerm"}
+        or term in {"alacritty", "foot", "foot-extra", "wezterm", "xterm-ghostty", "xterm-kitty"}
+    ):
+        return True
+
+    minimum_version = {"iTerm.app": (3, 1), "vscode": (1, 72)}.get(program)
+    if minimum_version:
+        version = os.environ.get("TERM_PROGRAM_VERSION", "")
+        match = re.match(r"([0-9]+)\.([0-9]+)", version)
+        return match is not None and tuple(map(int, match.groups())) >= minimum_version
+
+    try:
+        return int(os.environ.get("VTE_VERSION", "0")) >= 5001
+    except ValueError:
+        return False
+
+
 def print_table(deals, headers=None, include_comments=False):
+    show_link_column = not supports_terminal_hyperlinks()
+    column_count = 3 + include_comments + show_link_column
     if headers is None:
         headers = (
             ("Title", "Price", "Original Price", "Comments", "Link")
             if include_comments
             else ("Title", "Price", "Original Price", "Link")
         )
+    if not show_link_column and not isinstance(headers, str):
+        headers = list(headers)[:column_count]
 
     term_width = shutil.get_terminal_size(fallback=(100, 20)).columns
 
-    # Fixed-width columns; split remaining space between Title and Link.
+    # Give Title the remaining space and share it with Link when shown.
     price_w, orig_w, comments_w = 8, 14, 8
     title_max = 35
-    link_min = 30
-    column_count = 5 if include_comments else 4
+    link_min = 30 if show_link_column else 0
     borders = 3 * (column_count - 1) + column_count
     fixed_width = price_w + orig_w + (comments_w if include_comments else 0)
-    remaining = max(term_width - fixed_width - borders, 30)
-    link_w = max(link_min, remaining - title_max)
+    remaining = max(term_width - fixed_width - borders, len("Title") + link_min)
+    link_w = max(link_min, remaining - title_max) if show_link_column else 0
     title_w = remaining - link_w
 
     def wrap(text, width):
@@ -230,23 +269,40 @@ def print_table(deals, headers=None, include_comments=False):
 
     rows = []
     for deal in deals:
+        title = wrap(deal["title"], title_w)
+        link = deal["link"]
+        if not show_link_column and link:
+            uri = quote(link, safe=":/?#[]@!$&'()*+,;=%")
+            start_link = f"\x1b]8;;{uri}\x1b\\"
+            end_link = "\x1b]8;;\x1b\\"
+            # Pad the plain renderer by visible width, outside the hyperlink.
+            title = "\n".join(
+                f"{start_link}{line}{end_link}"
+                + ("" if HAVE_TABULATE else " " * (title_w - len(line)))
+                for line in title.splitlines()
+            )
         row = [
-            wrap(deal["title"], title_w),
+            title,
             wrap(deal["price"] or "-", price_w),
             wrap(deal["original_price"] or "-", orig_w),
         ]
         if include_comments:
             row.append(wrap(deal["comments"], comments_w))
-        row.append(wrap(deal["link"], link_w))
+        if show_link_column:
+            row.append(wrap(link, link_w))
         rows.append(row)
 
     if HAVE_TABULATE:
-        print(tabulate(rows, headers=headers, tablefmt="grid"))
+        print(tabulate(
+            rows, headers=headers, tablefmt="grid" if show_link_column else "outline",
+            disable_numparse=False if show_link_column else [0],
+        ))
     else:
         col_widths = [title_w, price_w, orig_w]
         if include_comments:
             col_widths.append(comments_w)
-        col_widths.append(link_w)
+        if show_link_column:
+            col_widths.append(link_w)
 
         def fmt_row(row):
             cell_lines = [str(cell).split("\n") for cell in row]
@@ -260,11 +316,13 @@ def print_table(deals, headers=None, include_comments=False):
                 out_lines.append(" | ".join(cells))
             return "\n".join(out_lines)
 
+        separator = "-+-".join("-" * w for w in col_widths)
         print(fmt_row(list(headers)))
-        print("-+-".join("-" * w for w in col_widths))
+        print(separator)
         for row in rows:
             print(fmt_row(row))
-            print("-+-".join("-" * w for w in col_widths))
+            if show_link_column:
+                print(separator)
 
 
 def build_parser():
