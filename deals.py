@@ -242,15 +242,20 @@ def supports_terminal_hyperlinks():
 
 def print_table(deals, headers=None, include_comments=False):
     show_link_column = not supports_terminal_hyperlinks()
-    column_count = 3 + include_comments + show_link_column
+    title_column = 2 + include_comments + show_link_column
+    column_count = title_column + 1
     if headers is None:
-        headers = (
-            ("Title", "Price", "Original Price", "Comments", "Link")
-            if include_comments
-            else ("Title", "Price", "Original Price", "Link")
-        )
-    if not show_link_column and not isinstance(headers, str):
-        headers = list(headers)[:column_count]
+        headers = ["Price", "Original Price"]
+        if include_comments:
+            headers.append("Comments")
+        if show_link_column:
+            headers.append("Link")
+        headers.append("Title")
+    elif not show_link_column and not isinstance(headers, str):
+        headers = list(headers)
+        if len(headers) > column_count:
+            del headers[title_column]
+        headers = headers[:column_count]
 
     term_width = shutil.get_terminal_size(fallback=(100, 20)).columns
 
@@ -282,7 +287,6 @@ def print_table(deals, headers=None, include_comments=False):
                 for line in title.splitlines()
             )
         row = [
-            title,
             wrap(deal["price"] or "-", price_w),
             wrap(deal["original_price"] or "-", orig_w),
         ]
@@ -290,19 +294,21 @@ def print_table(deals, headers=None, include_comments=False):
             row.append(wrap(deal["comments"], comments_w))
         if show_link_column:
             row.append(wrap(link, link_w))
+        row.append(title)
         rows.append(row)
 
     if HAVE_TABULATE:
         print(tabulate(
             rows, headers=headers, tablefmt="grid" if show_link_column else "outline",
-            disable_numparse=False if show_link_column else [0],
+            disable_numparse=False if show_link_column else [title_column],
         ))
     else:
-        col_widths = [title_w, price_w, orig_w]
+        col_widths = [price_w, orig_w]
         if include_comments:
             col_widths.append(comments_w)
         if show_link_column:
             col_widths.append(link_w)
+        col_widths.append(title_w)
 
         def fmt_row(row):
             cell_lines = [str(cell).split("\n") for cell in row]
